@@ -21,6 +21,7 @@
 #include <cmath>
 #include <fstream>
 #include <iomanip>
+#include <thread>
 
 #include "CepGen/Core/Exception.h"
 #include "CepGen/Event/Event.h"
@@ -226,14 +227,25 @@ namespace cepgen::survival {
           for (const auto& xi1 : xis)
             for (const auto& xi2 : xis)
               nodes.push_back({pt1, pt2, acop, xi1, xi2});
-    CG_INFO("SurvivalFactor:eikonal") << "Computing the survival factor on a grid of " << nodes.size() << " points.";
+    const auto num_threads = std::max(1u, std::thread::hardware_concurrency());
+    CG_INFO("SurvivalFactor:eikonal") << "Computing the survival factor on a grid of " << nodes.size()
+                                      << " points, using " << num_threads << " thread(s).";
+    std::vector<double> values(nodes.size());
+    std::atomic<size_t> next{0};
+    std::vector<std::thread> workers;
+    for (size_t i = 0; i < num_threads; ++i)
+      workers.emplace_back([&] {
+        for (size_t j; (j = next++) < nodes.size();)
+          values[j] = survivalFactor(nodes[j][0],
+                                     nodes[j][1],
+                                     M_PI * (1. - nodes[j][2]),
+                                     nodes[j][3] * proton_mass_,
+                                     nodes[j][4] * proton_mass_);
+      });
+    for (auto& worker : workers)
+      worker.join();
     for (size_t i = 0; i < nodes.size(); ++i)
-      grid_.insert({nodes[i].begin(), nodes[i].end()},
-                   {survivalFactor(nodes[i][0],
-                                   nodes[i][1],
-                                   M_PI * (1. - nodes[i][2]),
-                                   nodes[i][3] * proton_mass_,
-                                   nodes[i][4] * proton_mass_)});
+      grid_.insert({nodes[i].begin(), nodes[i].end()}, {values[i]});
     grid_.initialise();
     grid_limits_ = grid_.boundaries();
   }
