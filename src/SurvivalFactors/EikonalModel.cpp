@@ -51,8 +51,11 @@ namespace cepgen::survival {
       desc.add("slope", 21.1).setDescription("elastic slope B (GeV^-2); default: 13 TeV, arXiv:2106.14842");
       // adaptive QAG: the fixed-order mode rebuilds its quadrature nodes at every (nested) call
       desc.add("integrator",
-               IntegratorFactory::get().describeParameters(
-                   "gsl", ParametersList().set<int>("mode", 2 /* QAG */).set<double>("epsrel", 1.e-3)))
+               IntegratorFactory::get().describeParameters("gsl",
+                                                           ParametersList()
+                                                               .set<int>("mode", 2 /* QAG */)
+                                                               .set<double>("epsrel", 1.e-3)
+                                                               .set<double>("epsabs", 1.e-6)))
           .setDescription("Type of numerical integrator to use for profile integration");
       return desc;
     }
@@ -96,12 +99,13 @@ namespace cepgen::survival {
 
     double survivalFactor(double q1, double q2, double delta_phi, double a1, double a2) const {
       const std::array<double, 2> v1{q1, 0.}, total{q1 + q2 * std::cos(delta_phi), q2 * std::sin(delta_phi)};
-      const auto born = q1 * q2 * std::cos(delta_phi) * photonFactor(q1, a1) * photonFactor(q2, a2);
+      // Born amplitude without its angular term: also normalises the integrals, so that the absolute tolerance is relative
+      const auto scale = q1 * q2 * photonFactor(q1, a1) * photonFactor(q2, a2);
       // T0(p, P-p) convoluted with the profile transform at q1-p
       const auto integrand = [&](const std::array<double, 2>& p) {
         const std::array<double, 2> other{total[0] - p[0], total[1] - p[1]};
         return profileTransform(std::hypot(v1[0] - p[0], v1[1] - p[1])) * (p[0] * other[0] + p[1] * other[1]) *
-               photonFactor(std::hypot(p[0], p[1]), a1) * photonFactor(std::hypot(other[0], other[1]), a2);
+               photonFactor(std::hypot(p[0], p[1]), a1) * photonFactor(std::hypot(other[0], other[1]), a2) / scale;
       };
       // polar integration (radius in log scale, then angle) around a photon pole, with the weight
       // |p-other|^4/(|p-other|^4+|p-centre|^4) splitting the plane between the two poles
@@ -126,7 +130,7 @@ namespace cepgen::survival {
       const double rescattering =
           (around({0., 0.}, total, q1 + max_transfer_) + around(total, {0., 0.}, q2 + max_transfer_)) /
           std::pow(2. * M_PI, 2);
-      return std::pow(1. - rescattering / born, 2);
+      return std::pow(1. - rescattering / std::cos(delta_phi), 2);
     }
 
     const double slope_;
