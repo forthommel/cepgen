@@ -32,6 +32,7 @@
 #include "CepGen/SurvivalFactors/SurvivalFactor.h"
 #include "CepGen/Utils/GridHandler.h"
 #include "CepGen/Utils/Limits.h"
+#include "CepGen/Utils/ProgressBar.h"
 
 namespace cepgen::survival {
   /// Eikonal survival factor for two-photon exchange between protons, at amplitude level.
@@ -232,15 +233,20 @@ namespace cepgen::survival {
                                       << " points, using " << num_threads << " thread(s).";
     std::vector<double> values(nodes.size());
     std::atomic<size_t> next{0};
+    utils::ProgressBar progress(nodes.size(), 5);  // not thread-safe: only updated by the first worker
+    progress.setTimer();
     std::vector<std::thread> workers;
     for (size_t i = 0; i < num_threads; ++i)
-      workers.emplace_back([&] {
-        for (size_t j; (j = next++) < nodes.size();)
+      workers.emplace_back([&, i] {
+        for (size_t j; (j = next++) < nodes.size();) {
           values[j] = survivalFactor(nodes[j][0],
                                      nodes[j][1],
                                      M_PI * (1. - nodes[j][2]),
                                      nodes[j][3] * proton_mass_,
                                      nodes[j][4] * proton_mass_);
+          if (i == 0)
+            progress.update(next);
+        }
       });
     for (auto& worker : workers)
       worker.join();
