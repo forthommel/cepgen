@@ -49,7 +49,10 @@ namespace cepgen::survival {
       auto desc = SurvivalFactor::description();
       desc.setDescription("Eikonal survival factor for two-photon exchange (Gaussian profile, amplitude level)");
       desc.add("slope", 21.1).setDescription("elastic slope B (GeV^-2); default: 13 TeV, arXiv:2106.14842");
-      desc.add("integrator", IntegratorFactory::get().describeParameters("gsl"))
+      // adaptive QAG: the fixed-order mode rebuilds its quadrature nodes at every (nested) call
+      desc.add("integrator",
+               IntegratorFactory::get().describeParameters(
+                   "gsl", ParametersList().set<int>("mode", 2 /* QAG */).set<double>("epsrel", 1.e-3)))
           .setDescription("Type of numerical integrator to use for profile integration");
       return desc;
     }
@@ -129,7 +132,7 @@ namespace cepgen::survival {
     const double slope_;
     const double proton_mass_;
     const double max_transfer_;
-    const std::unique_ptr<Integrator> integrator_;  ///< native GSL QAG integrator
+    const std::unique_ptr<Integrator> integrator_;  ///< nested radial and angular integrations (re-entrant)
     mutable std::atomic<bool> dissociation_warning_{false};
   };
 }  // namespace cepgen::survival
