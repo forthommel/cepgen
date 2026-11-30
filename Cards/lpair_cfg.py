@@ -15,6 +15,8 @@ process = cepgen.Module('lpair',
         #survivalFactor = cepgen.Module('grid1D', path = 'survival_vs_mgg.dat', variable = 'm(4)'),
         #--- amplitude-level eikonal survival factor (elastic protons); slope B in GeV^-2
         #survivalFactor = cepgen.Module('eikonal', slope = 21.1),
+        #--- the grid is computed at start-up (minutes); with a path, it is saved there and loaded back when it exists
+        #survivalFactor = cepgen.Module('eikonal', slope = 21.1, path = 'survival_eikonal.dat'),
         #survivalFactor = cepgen.Module('functional',
         #    expression = 'exp(-0.002*m(4))',  # m(4): two-photon system mass
         #    variables = ['m(4)'],

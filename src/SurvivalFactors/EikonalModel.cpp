@@ -16,12 +16,11 @@
  *  along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
-#include <memory>
-#include <vector>
+#include <fstream>
+#include <iomanip>
 
 #include "CepGen/Core/Exception.h"
 #include "CepGen/Event/Event.h"
@@ -30,6 +29,8 @@
 #include "CepGen/Modules/SurvivalFactorFactory.h"
 #include "CepGen/Physics/PDG.h"
 #include "CepGen/SurvivalFactors/SurvivalFactor.h"
+#include "CepGen/Utils/GridHandler.h"
+#include "CepGen/Utils/Limits.h"
 
 namespace cepgen::survival {
   /// Eikonal survival factor for two-photon exchange between protons, at amplitude level.
@@ -40,9 +41,17 @@ namespace cepgen::survival {
           slope_(steer<double>("slope")),
           proton_mass_(PDG::get().mass(PDG::proton)),
           max_transfer_(std::sqrt(2. * std::log(1.e11) / slope_)),
-          integrator_(IntegratorFactory::get().build(steer<ParametersList>("integrator"))) {
+          integrator_(IntegratorFactory::get().build(steer<ParametersList>("integrator"))),
+          grid_(GridType::linear) {
       if (slope_ <= 0.)
         throw CG_FATAL("SurvivalFactor:eikonal") << "Slope must be positive: " << slope_ << " GeV^-2.";
+      if (const auto path = steer<std::string>("path"); !path.empty() && std::ifstream(path).good())
+        loadGrid(path);
+      else {
+        computeGrid(steer<ParametersList>("grid"));
+        if (!path.empty())
+          writeGrid(path);
+      }
     }
 
     static ParametersDescription description() {
@@ -57,6 +66,16 @@ namespace cepgen::survival {
                                                                .set<double>("epsrel", 1.e-3)
                                                                .set<double>("epsabs", 1.e-6)))
           .setDescription("Type of numerical integrator to use for profile integration");
+      desc.add("path", std::string{})
+          .setDescription("survival factor grid file: loaded if existing, otherwise written once computed");
+      auto grid_desc = ParametersDescription();
+      grid_desc.add("ptRange", Limits{0.01, 2.}).setDescription("proton pT range (GeV), log-spaced nodes");
+      grid_desc.add("xiRange", Limits{1.e-4, 0.1}).setDescription("proton xi range, log-spaced nodes");
+      grid_desc.add("numPt", 20).setDescription("number of pT nodes (per proton)");
+      grid_desc.add("numAcop", 20)
+          .setDescription("number of acoplanarity nodes in [0, 1] (even: avoids the Born zero)");
+      grid_desc.add("numXi", 10).setDescription("number of xi nodes (per proton)");
+      desc.add("grid", grid_desc).setDescription("steering of the grid computation");
       return desc;
     }
 
@@ -76,18 +95,19 @@ namespace cepgen::survival {
         return std::max(xi * proton_mass_, MIN_SCALE);
       };
       const auto &p1 = beam1.momentum(), &p2 = beam2.momentum();
-      return survivalFactor(std::max(p1.pt(), MIN_SCALE),
-                            std::max(p2.pt(), MIN_SCALE),
-                            std::fabs(p1.deltaPhi(p2)),
-                            scale(beam1),
-                            scale(beam2));
+      const auto q1 = std::max(p1.pt(), MIN_SCALE), q2 = std::max(p2.pt(), MIN_SCALE),
+                 delta_phi = std::fabs(p1.deltaPhi(p2)), a1 = scale(beam1), a2 = scale(beam2);
+      std::vector<double> coord{q1, q2, 1. - delta_phi / M_PI, a1 / proton_mass_, a2 / proton_mass_};
+      for (size_t i = 0; i < coord.size(); ++i)
+        coord[i] = grid_limits_[i].trim(coord[i]);
+      return grid_.eval(coord).at(0);
     }
 
   private:
-    static constexpr double MIN_SCALE = 1.e-6;  ///< lower bound on pT and photon scales (GeV)
-    static constexpr double LAMBDA2 = 0.71;     ///< proton dipole mass squared (GeV^2)
-    static constexpr double MU_P = 2.7928473508;
-    static constexpr double MIN_RADIUS = 1.e-3;  ///< innermost radius around a photon pole, relative to its scale
+    static constexpr double MIN_SCALE = 1.e-6;    ///< lower bound on pT and photon scales (GeV)
+    static constexpr double LAMBDA2 = 0.71;       ///< proton dipole mass squared (GeV^2)
+    static constexpr double MU_P = 2.7928473508;  ///< proton magnetic moment
+    static constexpr double MIN_RADIUS = 1.e-3;   ///< innermost radius around a photon pole, relative to its scale
 
     /// Photon factor \f$F(Q^2)/Q^2\f$ at \f$Q^2=q^2+a^2\f$
     double photonFactor(double q, double a) const {
@@ -97,6 +117,8 @@ namespace cepgen::survival {
     /// \f$\hat\Gamma(k)\f$ (GeV^-2)
     double profileTransform(double k) const { return 2. * M_PI * slope_ * std::exp(-0.5 * slope_ * k * k); }
 
+    /// Survival factor for given proton transverse momenta \f$q_{1,2}\f$ (GeV), their relative azimuthal angle
+    /// \f$\Delta\phi\in[0,\pi]\f$ and photon scales \f$a_{1,2}=\xi_{1,2}m_p\f$ (GeV)
     double survivalFactor(double q1, double q2, double delta_phi, double a1, double a2) const {
       const std::array<double, 2> v1{q1, 0.}, total{q1 + q2 * std::cos(delta_phi), q2 * std::sin(delta_phi)};
       // Born amplitude without its angular term: also normalises the integrals, so that the absolute tolerance is relative
@@ -133,12 +155,88 @@ namespace cepgen::survival {
       return std::pow(1. - rescattering / std::cos(delta_phi), 2);
     }
 
+    void loadGrid(const std::string& path);         ///< Load the survival factor grid from a file
+    void computeGrid(const ParametersList&);        ///< Compute the survival factor grid
+    void writeGrid(const std::string& path) const;  ///< Write the survival factor grid to a file
+
     const double slope_;
     const double proton_mass_;
     const double max_transfer_;
     const std::unique_ptr<Integrator> integrator_;  ///< nested radial and angular integrations (re-entrant)
+    GridHandler<5, 1> grid_;                        ///< tabulated survival factor
+    std::array<Limits, 5> grid_limits_;
     mutable std::atomic<bool> dissociation_warning_{false};
   };
+
+  //----- grid computation/saving/loading
+
+  void EikonalSurvivalFactor::loadGrid(const std::string& path) {
+    std::ifstream file(path);
+    std::string line;
+    size_t num_points = 0;
+    while (std::getline(file, line)) {
+      if (line.rfind("#@ slope ", 0) == 0 && std::fabs(std::stod(line.substr(9)) / slope_ - 1.) > 1.e-6)
+        throw CG_FATAL("SurvivalFactor:eikonal") << "Grid '" << path << "' was computed for B = " << line.substr(9)
+                                                 << " GeV^-2, not " << slope_ << " GeV^-2: remove it to recompute.";
+      if (const auto pos = line.find('#'); pos != std::string::npos)
+        line.erase(pos);
+      std::istringstream iss(line);
+      std::vector<double> coord(5);
+      double value;
+      if (iss >> coord[0] >> coord[1] >> coord[2] >> coord[3] >> coord[4] >> value) {
+        grid_.insert(coord, {value});
+        ++num_points;
+      }
+    }
+    if (num_points < 32)
+      throw CG_FATAL("SurvivalFactor:eikonal") << "Not enough points in grid '" << path << "': " << num_points << ".";
+    grid_.initialise();
+    grid_limits_ = grid_.boundaries();
+    CG_INFO("SurvivalFactor:eikonal") << "Survival factor grid (" << num_points << " points) loaded from '" << path
+                                      << "'.";
+  }
+
+  void EikonalSurvivalFactor::writeGrid(const std::string& path) const {
+    std::ofstream out(path);
+    if (!out.is_open())
+      throw CG_FATAL("SurvivalFactor:eikonal") << "Failed to open grid file '" << path << "'.";
+    out << "# Eikonal survival factor; columns: pt(ob1) pt(ob2) acop(ob1,ob2) xi(ob1) xi(ob2) S^2\n"
+        << "#@ slope " << std::setprecision(10) << slope_ << "\n";
+    for (const auto& [coord, value] : grid_.values()) {
+      for (const auto& c : coord)
+        out << c << " ";
+      out << value[0] << "\n";
+    }
+    CG_INFO("SurvivalFactor:eikonal") << "Survival factor grid written in '" << path << "'.";
+  }
+
+  void EikonalSurvivalFactor::computeGrid(const ParametersList& params) {
+    const auto pt_range = params.get<Limits>("ptRange"), xi_range = params.get<Limits>("xiRange");
+    const auto num_pt = params.get<int>("numPt"), num_acop = params.get<int>("numAcop"),
+               num_xi = params.get<int>("numXi");
+    if (num_pt < 2 || num_xi < 2 || num_acop < 2 || num_acop % 2 != 0)
+      throw CG_FATAL("SurvivalFactor:eikonal")
+          << "At least 2 nodes per variable are required, and an even number of acoplanarity nodes.";
+    const auto pts = pt_range.generate(num_pt, true), xis = xi_range.generate(num_xi, true),
+               acops = Limits{0., 1.}.generate(num_acop);
+    std::vector<std::array<double, 5> > nodes;
+    for (const auto& pt1 : pts)
+      for (const auto& pt2 : pts)
+        for (const auto& acop : acops)
+          for (const auto& xi1 : xis)
+            for (const auto& xi2 : xis)
+              nodes.push_back({pt1, pt2, acop, xi1, xi2});
+    CG_INFO("SurvivalFactor:eikonal") << "Computing the survival factor on a grid of " << nodes.size() << " points.";
+    for (size_t i = 0; i < nodes.size(); ++i)
+      grid_.insert({nodes[i].begin(), nodes[i].end()},
+                   {survivalFactor(nodes[i][0],
+                                   nodes[i][1],
+                                   M_PI * (1. - nodes[i][2]),
+                                   nodes[i][3] * proton_mass_,
+                                   nodes[i][4] * proton_mass_)});
+    grid_.initialise();
+    grid_limits_ = grid_.boundaries();
+  }
 }  // namespace cepgen::survival
 using cepgen::survival::EikonalSurvivalFactor;
 REGISTER_SURVIVAL_FACTOR("eikonal", EikonalSurvivalFactor);
