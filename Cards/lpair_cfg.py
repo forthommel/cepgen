@@ -13,6 +13,8 @@ process = cepgen.Module('lpair',
         pair = PDG.muon,
         #--- example of a gap survival factor rescaling (none by default; illustrative values only)
         #survivalFactor = cepgen.Module('grid1D', path = 'survival_vs_mgg.dat', variable = 'm(4)'),
+        #--- amplitude-level eikonal survival factor (elastic protons); slope B in GeV^-2
+        #survivalFactor = cepgen.Module('eikonal', slope = 21.1),
         #survivalFactor = cepgen.Module('functional',
         #    expression = 'exp(-0.002*m(4))',  # m(4): two-photon system mass
         #    variables = ['m(4)'],
