@@ -11,7 +11,7 @@ process = kt.process.clone('gammapom2vm',
     processParameters = cepgen.Parameters(
         mode = cepgen.ProcessMode.ElasticElastic,
         meson = 443,
-        leptonicWidth = 5.53e-6,      # GeV
+        # leptonicWidth: B(ee) x Gamma_tot taken from the built-in PDG table if not set (in GeV)
         quarkCouplingRatio = 0.2590,  # beta_c / beta_0
     ),
     inKinematics = cepgen.Parameters(
